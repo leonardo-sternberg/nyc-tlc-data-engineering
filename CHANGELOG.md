@@ -2,6 +2,11 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/). Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.1] - 2026-12-06
+
+### Fixed
+- README, Airflow "Stop and remove": `docker image rm apache/airflow:3.3.2-python3.12` failed with "No such image". The base image of a `docker compose build` is kept in the build cache, not as a tagged image: remove it with `docker builder prune`
+
 ## [0.7.0] - 2026-12-06
 
 Orchestration with Airflow.
