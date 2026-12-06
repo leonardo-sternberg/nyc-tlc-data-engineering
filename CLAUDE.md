@@ -10,8 +10,10 @@ A **learning project**. The owner wants to understand every step: explain what y
 4. dbt staging with tests (done in v0.4.0, project in `dbt/`)
 5. Kimball star schema (done in v0.5.0, `dbt/models/marts/`)
 6. Dashboards (done in v0.6.0, Looker Studio over `agg_trips_daily` and `agg_trips_hourly`)
-7. Airflow orchestration
+7. Airflow orchestration (done in v0.7.0, `airflow/`: Docker Compose + `fhvhv_monthly_load` DAG)
 Optional later: Kafka → MinIO
+
+The user runs commands (git, docker, dbt) in their own terminal from step 7 on: give the command, explain it, wait for the output.
 
 ## Environment
 - Windows 11, 64 GB RAM, Python 3.14 in `.venv`, pandas 3.1 (strings are Arrow-backed by default)
@@ -66,4 +68,14 @@ Optional later: Kafka → MinIO
 - Daylight saving: hour 2 of the March spring-forward Sunday does not exist. Lyft has no trips then, Uber does (17,542 vs 17,544 day-hours over 2 years)
 - Looker Studio: set numeric ids to aggregation None and `pickup_hour` to Number; filter out boroughs `EWR`, `N/A`, `Unknown` (tiny volumes distort averages); pivot tables have no "fit to width", so the heatmap puts hours in rows
 - PowerShell 5.1 strips inner double quotes when passing a query to `bq.exe`: write SQL without string literals (or with single quotes outside), e.g. filter on `length(partition_id)` instead of table names
+
+## Airflow (step 7)
+- Windows has no native Airflow: WSL 2 + Docker Desktop (per-user install, WSL 2 backend) were installed for it. Docker images and the Postgres volume live inside Docker's WSL disk, not in the project
+- Airflow 3.3.2 (not 3.4.0, too new at the time), Python 3.12 image, `LocalExecutor`. No triggerer service: the UI shows it red in Health, expected (no deferrable tasks)
+- dbt and the Google libraries live in a separate venv in the image (`$TLC_PYTHON`, `$TLC_DBT`), never in Airflow's own Python (its constraints would clash)
+- Credentials: only `%APPDATA%\gcloud\application_default_credentials.json` is mounted (read-only) and pointed to by `GOOGLE_APPLICATION_CREDENTIALS`; never mount the whole gcloud folder (user tokens)
+- Project mounted under `/opt/airflow/project` with pipeline/, config.toml, dbt/, datasets/ side by side, so `pipeline/config.py` (ROOT = parent of pipeline/) works unchanged
+- In PowerShell, `docker compose exec ... bash -c '$TLC_PYTHON ...'` needs single quotes, or PowerShell expands the variable (empty) before Docker sees it
+- `fhvhv_monthly_load` has `schedule=None` on purpose: a schedule would ask for 2026 months, and `dim_date` stops at 2025-12-31. `max_active_runs=1` because dbt runs share `dbt/target/`
+- Secrets in `airflow/.env` (ignored): `AIRFLOW__API_AUTH__JWT_SECRET` must be shared by all components or tasks are rejected
 - Plan: after step 7, full GCP teardown (README "Delete and rebuild"). Free tiers are per billing account, shared with the user's other projects; GCS is already over its 5 GB free tier

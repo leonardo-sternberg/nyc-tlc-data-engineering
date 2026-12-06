@@ -2,6 +2,19 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/). Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] - 2026-12-06
+
+Orchestration with Airflow.
+
+### Added
+- Local Airflow 3.3.2 in Docker (`airflow/docker-compose.yml`): Postgres 17 metadata database, `LocalExecutor`, API server (UI on localhost only), scheduler and DAG processor
+- `airflow/Dockerfile`: official Airflow image plus a separate venv with dbt and the Google Cloud libraries, pinned like `requirements.txt`
+- Containers reuse the Windows ADC file (read-only, `GOOGLE_APPLICATION_CREDENTIALS`) and mount `pipeline/`, `config.toml`, `dbt/` and `datasets/`, so the code runs unchanged as the same service account
+- `airflow/.env.example` with the secret names (JWT secret, Fernet key); the real `.env` and `airflow/logs/` are ignored by git
+- `fhvhv_monthly_load` DAG: `resolve_month -> download -> upload_to_gcs -> dbt_build` for one month chosen at trigger time. Every task is idempotent (re-running 2025-12 kept the same row counts)
+- `hello` DAG to learn the UI (Python and Bash tasks, XCom)
+- README: Airflow section (start, run, how it is set up, why there is no schedule, stop and remove)
+
 ## [0.6.0] - 2026-11-22
 
 Dashboards.
