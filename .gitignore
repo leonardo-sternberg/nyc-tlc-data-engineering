@@ -23,3 +23,7 @@ dbt/target/
 dbt/logs/
 dbt/dbt_packages/
 dbt/.user.yml
+
+# Airflow: local secrets and task logs (see airflow/.env.example)
+airflow/.env
+airflow/logs/
