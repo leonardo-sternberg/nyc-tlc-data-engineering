@@ -14,7 +14,7 @@ Go through a full data engineering path with a dataset that does not fit in memo
 6. Dashboards
 7. Orchestration with Airflow
 
-**Status:** steps 1 to 6 done (v0.6.0). See [CHANGELOG.md](CHANGELOG.md).
+**Status:** steps 1 to 7 done (v0.7.0). See [CHANGELOG.md](CHANGELOG.md).
 
 ## Notebooks
 
@@ -214,6 +214,76 @@ Notes from building it:
   about 12 hours. If the report is shared with the owner's credentials, viewers' queries are billed to
   this project.
 
+## Airflow
+
+A local Airflow (in Docker) runs the monthly load as one DAG, `fhvhv_monthly_load`:
+
+```
+resolve_month -> download -> upload_to_gcs -> dbt_build
+```
+
+| Task | What it does | When it skips |
+|---|---|---|
+| `resolve_month` | Reads `year` and `month` from the run parameters | never |
+| `download` | Fetches `fhvhv_tripdata_YYYY-MM.parquet` from the TLC site into `datasets/` (to a `.part` file, renamed at the end) | the file is already in `datasets/` |
+| `upload_to_gcs` | `python -m pipeline.upload_to_gcs fhvhv --months YYYY-MM` | the bucket has the same file (CRC32C) |
+| `dbt_build` | `dbt build --select fct_trips+ --vars ...`: fact, both aggregates, 21 tests | never (it replaces the month) |
+
+Every task is idempotent, so a month can be run again safely: re-running 2025-12 kept exactly the same row
+counts. A run for a month already downloaded and uploaded takes about 2 minutes and bills ~5-6 GB.
+
+**Requirements:** WSL 2 and Docker Desktop (Windows), with the Google ADC file from
+[Google Cloud setup](#google-cloud-setup) in `%APPDATA%\gcloud\`.
+
+**Start it** (from `airflow/`):
+
+```powershell
+Copy-Item .env.example .env    # then fill in the two secrets, see the comments in the file
+docker compose build           # first time only: official image + dbt venv (a few minutes)
+docker compose up -d           # Postgres + Airflow in the background
+```
+
+Open http://localhost:8080 (no login, bound to localhost only), open `fhvhv_monthly_load`, click
+**Trigger** and choose `year` and `month`.
+
+**How it is set up** (`airflow/`):
+
+| File | Contents |
+|---|---|
+| `docker-compose.yml` | Postgres 17 (metadata database) and Airflow 3.3.2 with `LocalExecutor`: `airflow-init` (creates the tables, then exits), `api-server` (UI), `scheduler`, `dag-processor` |
+| `Dockerfile` | Official Airflow image plus a separate venv with dbt and the Google libraries, at the versions in `requirements.txt`. Airflow pins hundreds of packages, so dbt gets its own environment |
+| `.env.example` | Names of the two secrets (JWT secret, Fernet key). The real `.env` is ignored by git |
+| `dags/hello.py` | First DAG to learn the UI: a Python task passing a value (XCom) to a Bash task |
+| `dags/fhvhv_monthly_load.py` | The monthly load |
+
+The containers see the project through bind mounts (nothing is copied): `pipeline/`, `config.toml` (read
+only), `dbt/` and `datasets/` under `/opt/airflow/project`, and only the ADC file from `%APPDATA%\gcloud`
+(read only, through `GOOGLE_APPLICATION_CREDENTIALS`). The code runs unchanged, with the same
+impersonated service account as on Windows. Check the connection from inside a container:
+
+```powershell
+docker compose exec -w /opt/airflow/project airflow-scheduler bash -c '$TLC_PYTHON -m pipeline.check_gcp'
+docker compose exec -w /opt/airflow/project/dbt airflow-scheduler bash -c '$TLC_DBT debug'
+```
+
+**No schedule, on purpose.** The DAG only runs when triggered. Scheduled, it would load months after
+2025, which the project does not model (`dim_date` stops at 2025-12-31, so the `relationships` tests would
+fail). A schedule would look like this:
+
+- `schedule="0 6 15 * *"` (cron: 06:00 UTC on the 15th of every month)
+- target month = run date minus 2 months (the TLC publishes about two months late)
+- `retries` on `download`, one day apart, to wait for a file not published yet
+- `catchup=False`, so turning it on does not replay every month since `start_date`
+- `dim_date` extended to the new years first
+
+**Stop and remove:**
+
+```powershell
+docker compose down        # stop and remove the containers (run history kept in the Postgres volume)
+docker compose down -v     # also delete the Postgres volume (run history)
+docker image rm nyc-tlc-airflow:3.3.2 apache/airflow:3.3.2-python3.12 postgres:17   # free the disk
+```
+
 ## Delete and rebuild
 
 Processing fits the free tier (1 TiB of queries per month), storage does not: the GCS files (~11 GB, 5 GB
@@ -261,3 +331,7 @@ foreach ($y in 2024, 2025) { foreach ($m in 1..12) { dbt build --select fct_trip
 
 A full rebuild of 24 months bills about 150 GB of queries, inside the free tier. The Looker Studio report
 keeps working after a rebuild: it points to the table names, not to the data.
+
+Steps 2 and 5 can also run month by month from Airflow: trigger `fhvhv_monthly_load` once per month (it
+downloads the file too, so `datasets/` can start empty). The DAG runs one month at a time
+(`max_active_runs=1`), because dbt runs share `dbt/target/`.

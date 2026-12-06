@@ -1,0 +1,94 @@
+# Local Airflow for the monthly FHVHV load: Postgres (metadata database) + Airflow components.
+# Run from this folder (airflow/):
+#   docker compose up -d        start everything in the background
+#   docker compose down         stop and remove the containers (the Postgres volume is kept)
+#   docker compose down -v      also delete the metadata database (DAG runs history)
+# UI: http://localhost:8080
+
+# Settings shared by every Airflow container. `x-` blocks are ignored by Compose itself:
+# they exist only to be reused with the YAML anchor (&) and alias (*).
+x-airflow-common: &airflow-common
+  build: .                                   # custom image from ./Dockerfile (Airflow + dbt)
+  image: nyc-tlc-airflow:3.3.2
+  env_file: .env                             # secrets, not committed (copy .env.example)
+  environment:
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor   # tasks run as processes of the scheduler, no extra workers
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"    # no example DAGs in the UI
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "true"   # no login: local use only (port bound to 127.0.0.1)
+    # Google credentials: the same ADC file as on Windows (impersonating tlc-pipeline), mounted below.
+    GOOGLE_APPLICATION_CREDENTIALS: /opt/airflow/gcp/application_default_credentials.json
+    TLC_PROJECT_DIR: /opt/airflow/project    # where DAG tasks run `python -m pipeline...` and dbt
+  volumes:
+    - ./dags:/opt/airflow/dags               # DAG files, edited on Windows, seen live in the containers
+    - ./logs:/opt/airflow/logs               # task logs
+    # Only the ADC file, read-only (not the whole gcloud folder, which holds your user tokens too).
+    # ${APPDATA} is read from Windows: C:\Users\<you>\AppData\Roaming
+    - ${APPDATA}/gcloud/application_default_credentials.json:/opt/airflow/gcp/application_default_credentials.json:ro
+    # The project pieces the tasks need, side by side as on Windows, so pipeline/config.py finds
+    # config.toml and datasets/ next to pipeline/ without any change.
+    - ../pipeline:/opt/airflow/project/pipeline:ro
+    - ../config.toml:/opt/airflow/project/config.toml:ro
+    - ../dbt:/opt/airflow/project/dbt        # read-write: dbt writes target/ and logs/
+    - ../datasets:/opt/airflow/project/datasets   # read-write: the DAG downloads new months here
+  user: "50000:0"                            # the `airflow` user of the official image
+  depends_on: &airflow-depends-on
+    postgres:
+      condition: service_healthy
+
+services:
+
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow             # local only: the port is not published outside Docker
+      POSTGRES_DB: airflow
+    volumes:
+      - postgres-db:/var/lib/postgresql/data # named volume: survives `docker compose down`
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 10s
+      retries: 5
+    restart: unless-stopped
+
+  # Runs once: creates or upgrades the Airflow tables in Postgres, then exits.
+  airflow-init:
+    <<: *airflow-common
+    command: ["db", "migrate"]
+
+  # Web UI and REST API (Airflow 3 replaced the old "webserver" with the API server).
+  airflow-apiserver:
+    <<: *airflow-common
+    command: api-server
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      <<: *airflow-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # Decides which task runs when, and (LocalExecutor) runs it.
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    depends_on:
+      <<: *airflow-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # Reads the files in dags/ and stores the parsed DAGs in Postgres (its own process since Airflow 3).
+  airflow-dag-processor:
+    <<: *airflow-common
+    command: dag-processor
+    depends_on:
+      <<: *airflow-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  postgres-db:
