@@ -281,7 +281,8 @@ fail). A schedule would look like this:
 ```powershell
 docker compose down        # stop and remove the containers (run history kept in the Postgres volume)
 docker compose down -v     # also delete the Postgres volume (run history)
-docker image rm nyc-tlc-airflow:3.3.2 apache/airflow:3.3.2-python3.12 postgres:17   # free the disk
+docker image rm nyc-tlc-airflow:3.3.2 postgres:17   # free the disk
+docker builder prune       # the official Airflow base image lives in the build cache, not as a tagged image
 ```
 
 ## Delete and rebuild
